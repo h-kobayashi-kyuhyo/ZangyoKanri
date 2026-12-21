@@ -19,7 +19,6 @@
       });
     })();
   </script>
-</head>
   <!-- Inter / 日本語フォールバック -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -44,7 +43,7 @@
       background: #94a3b8;
     }
   </style>
-</head>
+</head>  
 <body class="bg-slate-50 text-slate-900 min-h-screen antialiased">
   <!-- ログインゲートオーバーレイ（スプレッドシート側で管理する事業所ID＋パスワード認証） -->
   <div id="login-gate" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
@@ -291,7 +290,7 @@
     // 状態管理
     // =========================================================================
     const state = {
-      isGasEnv: typeof google !== 'undefined' && google.script && typeof google.script.run === 'function',
+      isGasEnv: Boolean(typeof google !== 'undefined' && google.script && google.script.run),
       targetDate: formatDateInput(new Date()),
       branches: [],
       selectedBranch: '',

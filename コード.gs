@@ -29,31 +29,6 @@ function doGet(e) {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
-
-/**
- * 「社員マスタ」「コードマスタ」「認証マスタ」「退勤指示ログ」を一括で整備します。
- */
-function setupAllSheets() {
-  try {
-    const masterResult = setupEmployeeMasterSheet();
-    const codeResult = setupCodeMasterSheet();
-    const authResult = setupAuthMasterSheet();
-    const logResult = setupDirectiveLogSheet();
-
-    const message = [
-      masterResult,
-      codeResult,
-      authResult,
-      logResult
-    ].join('\n');
-
-    SpreadsheetApp.getUi().alert('シート整備完了', message, SpreadsheetApp.getUi().ButtonSet.OK);
-  } catch (error) {
-    Logger.log('setupAllSheets error: ' + error.stack);
-    throw new Error('シート一括整備に失敗しました: ' + error.message);
-  }
-}
-
 /**
  * 事業所ごとのログインID（＝事業所名）、パスワード、ルール区分（九冷興産／その他）を管理する
  * 「認証マスタ」シートを整備します。
@@ -1155,4 +1130,11 @@ function mapShiftTypeToInternal(label) {
   if (s.includes('遅番') || s.includes('夜勤') || s.includes('交替') || s === 'late') return 'late';
   if (s === '定' || s.includes('定時') || s === 'regular') return 'regular';
   return 'regular';
+}
+
+function testLoginBranches() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  Logger.log('紐づきスプシ名: ' + ss.getName());
+  Logger.log('シート一覧: ' + ss.getSheets().map(s => '[' + s.getName() + ']').join(', '));
+  Logger.log('getLoginBranches結果: ' + JSON.stringify(getLoginBranches()));
 }
