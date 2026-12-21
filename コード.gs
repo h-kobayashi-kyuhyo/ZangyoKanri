@@ -606,15 +606,18 @@ function getDashboardData(params) {
     // 2. Googleドライブから最新のシフトCSV・残業時間CSVを取得してパース
     const shiftData = loadLatestShiftCsvData();
     const overtimeData = loadLatestOvertimeCsvData();
+    const directiveData = loadDailyDirectiveData_(targetDateStr, selectedBranch);
+    const directiveMap = directiveData.map;
 
     // 3. 選択された事業所の社員にシフト＆累計残業を結合
     const branchEmployees = employees.filter(emp => {
       if (selectedBranch && emp.branch !== selectedBranch) return false;
-      if (dutyFilter !== 'ALL' && emp.duty !== dutyFilter) return false;
+      if (dutyFilter === '事務' && emp.duty !== '業務') return false;
+      if (dutyFilter === '現場' && emp.duty === '業務') return false;
       return true;
     });
 
-    const staffList = branchEmployees.map(emp => {
+      const staffList = branchEmployees.map(emp => {
       const codeGroup = selectedBranch === session.branch
         ? session.codeGroup
         : resolveCodeGroup(emp.branch, emp.department);
@@ -630,9 +633,16 @@ function getDashboardData(params) {
         formattedOvertime: '0:00'
       };
 
-      const status = !interpretedShift.isWorking
-        ? (interpretedShift.label || '公休')
-        : (emp.category === '退職' ? '退職済' : '稼働中');
+      // 状態判定：事由1が空白なら「出勤」、事由1があればシフトコードマスタの事由名を表示
+      let status = '出勤';
+      if (emp.category === '退職') {
+        status = '退職済';
+      } else if (emp.category === '異動') {
+        status = '異動済';
+      } else if (dayShiftRaw.reasonCode) {
+        const reasonInfo = lookupReasonRule_(codeGroup, dayShiftRaw.reasonCode, codeMaster);
+        status = reasonInfo.label;
+      }
 
       return {
         empNo: emp.empNo,
@@ -649,7 +659,7 @@ function getDashboardData(params) {
         status: status,
         cumulativeOvertime: overtimeInfo.overtimeHours,
         formattedOvertime: overtimeInfo.formattedOvertime,
-        directive: 'none'
+        directive: directiveMap.get(emp.empNo) || 'none'
       };
     });
 
@@ -673,7 +683,8 @@ function getDashboardData(params) {
         overtimeUpdatedAt: overtimeData.updatedAt,
         overtimePeriod: overtimeData.period
       },
-      staff: staffList
+      staff: staffList,
+      logs: directiveData.logs
     };
   } catch (error) {
     Logger.log('getDashboardData error: ' + error.stack);
@@ -682,6 +693,66 @@ function getDashboardData(params) {
       message: 'ダッシュボードデータの取得に失敗しました: ' + error.message
     };
   }
+}
+/**
+ * 事由1コードをシフトコードマスタから参照します（先頭ゼロ有無の揺れも吸収）。
+ */
+function lookupReasonRule_(codeGroup, reasonCode, codeMaster) {
+  const groupRules = codeMaster[codeGroup] || codeMaster.standard;
+  const raw = String(reasonCode || '').trim();
+  const padded = /^\d+$/.test(raw) ? raw.padStart(3, '0') : raw;
+
+  const reasonRule =
+    groupRules.reason.get(raw) ||
+    groupRules.reason.get(padded) ||
+    codeMaster.standard.reason.get(raw) ||
+    codeMaster.standard.reason.get(padded);
+
+  if (reasonRule) {
+    return reasonRule;
+  }
+  return {
+    label: `事由:${raw}`,
+    shiftType: 'off',
+    isWorking: false
+  };
+}
+
+/**
+ * 勤務体系コード・事由1コードとコードマスタから、本日のシフト区分を判定します。
+ * 勤務体系があれば体系をマスタ参照して表示し、無ければ事由1をマスタ参照して表示します。
+ */
+function interpretShift(codeGroup, workCode, reasonCode, codeMaster) {
+  const groupRules = codeMaster[codeGroup] || codeMaster.standard;
+
+  if (workCode) {
+    const raw = String(workCode).trim();
+    const padded = /^\d+$/.test(raw) ? raw.padStart(3, '0') : raw;
+    const workRule =
+      groupRules.work.get(raw) ||
+      groupRules.work.get(padded) ||
+      codeMaster.standard.work.get(raw) ||
+      codeMaster.standard.work.get(padded);
+
+    if (workRule) {
+      return workRule;
+    }
+    return {
+      label: `勤務体系:${raw}`,
+      shiftType: 'regular',
+      isWorking: true
+    };
+  }
+
+  if (reasonCode) {
+    return lookupReasonRule_(codeGroup, reasonCode, codeMaster);
+  }
+
+  return {
+    label: 'シフト未登録',
+    shiftType: 'off',
+    isWorking: false
+  };
 }
 
 /**
@@ -713,7 +784,7 @@ function loadEmployeeMaster(includeRetired) {
     const category = String(row[5] || '社員').trim();
 
     if (!empNo && !name) continue;
-    if (!includeRetired && category === '退職') continue;
+    if (!includeRetired && (category === '退職'||category === '異動' )) continue;
 
     list.push({
       empNo: empNo,
@@ -729,7 +800,7 @@ function loadEmployeeMaster(includeRetired) {
 }
 
 /**
- * 「コードマスタ」シートを読み込み、適用区分・種別・コード別のルックアップ構造を構築します。
+ * 「シフトコードマスタ」シートを読み込み、適用区分・種別・コード別のルックアップ構造を構築します。
  */
 function loadCodeMaster() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -758,7 +829,6 @@ function loadCodeMaster() {
     const groupKey = applyGroupRaw.includes('九冷') ? 'kyurei' : 'standard';
     const shiftType = mapShiftTypeToInternal(rawShiftCategory || rawName);
 
-    // F列（稼働判定）が明記されていればそれを使い、空欄の場合はシフト区分から自動判定
     let isWorking = true;
     if (rawWorkJudge === '休み' || rawWorkJudge === '休' || rawWorkJudge === '非稼働') {
       isWorking = false;
@@ -768,7 +838,6 @@ function loadCodeMaster() {
       isWorking = shiftType !== 'off';
     }
 
-    // 画面表示用ラベル：シフト区分と時刻・名称を組み合わせる（例：「定 (8:15)」「有給」）
     let displayLabel = rawShiftCategory || rawName || code;
     if (rawShiftCategory && rawName && rawShiftCategory !== rawName) {
       displayLabel = `${rawShiftCategory} (${rawName})`;
@@ -782,10 +851,16 @@ function loadCodeMaster() {
       isWorking: isWorking
     };
 
-    if (codeType === '事由1') {
-      rules[groupKey].reason.set(code, entry);
-    } else {
-      rules[groupKey].work.set(code, entry);
+    // 「事由1」「事由１」「事由」などすべて事由として扱う
+    const targetMap = codeType.includes('事由')
+      ? rules[groupKey].reason
+      : rules[groupKey].work;
+
+    // 元のコードに加え、数字なら3桁ゼロ埋め（001）とゼロなし（1）の両方で引けるように登録
+    targetMap.set(code, entry);
+    if (/^\d+$/.test(code)) {
+      targetMap.set(code.padStart(3, '0'), entry);
+      targetMap.set(String(parseInt(code, 10)), entry);
     }
   }
 
@@ -840,11 +915,8 @@ function interpretShift(codeGroup, workCode, reasonCode, codeMaster) {
 }
 
 /**
- * Googleドライブの「シフトフォルダー」から最新CSVを取得してパースします。
- * 構造：
- *  1行目：社員番号,日付,勤務体系,事由1
- *  2行目：HM3010001,HM6110001,...（内部コード行のためスキップ）
- *  3行目以降：003138,2026/12/21,123,
+* Googleドライブの「シフトフォルダー」内の全CSVを更新日時の古い順に読み込み、合体してパースします。
+ * 同じ社員・日付のデータがある場合は、より新しいCSVの内容で上書きされます。
  */
 function loadLatestShiftCsvData() {
   const folderId = resolveFolderId_(
@@ -852,49 +924,55 @@ function loadLatestShiftCsvData() {
     DRIVE_CONFIG.SHIFT_FOLDER_NAME,
     'シフトフォルダー'
   );
-  const latestFile = getLatestCsvFileInFolder(folderId, 'シフトフォルダー');
-  const csvText = decodeCsvBlob(latestFile.getBlob());
-  const rows = Utilities.parseCsv(csvText);
+  const csvFiles = getAllCsvFilesInFolder(folderId, 'シフトフォルダー');
   const map = new Map();
 
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (!row || row.length < 2) continue;
+  for (let f = 0; f < csvFiles.length; f++) {
+    const file = csvFiles[f];
+    const csvText = decodeCsvBlob(file.getBlob());
+    const rows = Utilities.parseCsv(csvText);
 
-    const col0 = String(row[0] || '').trim();
-    const col1 = String(row[1] || '').trim();
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || row.length < 2) continue;
 
-    // ヘッダー行および2行目の内部コード行（HM...）をスキップ
-    if (col0 === '社員番号' || col0.startsWith('HM') || col1.startsWith('HM')) {
-      continue;
-    }
+      const col0 = String(row[0] || '').trim();
+      const col1 = String(row[1] || '').trim();
 
-    const empNo = padEmpNo(col0);
-    const dateStr = normalizeDateSlash(col1);
-    const workCode = String(row[2] || '').trim();
-    const reasonCode = String(row[3] || '').trim();
+      // ヘッダー行および2行目の内部コード行（HM...）をスキップ
+      if (col0 === '社員番号' || col0.startsWith('HM') || col1.startsWith('HM')) {
+        continue;
+      }
 
-    if (empNo && dateStr) {
-      map.set(`${empNo}__${dateStr}`, {
-        workCode: workCode,
-        reasonCode: reasonCode
-      });
+      const empNo = padEmpNo(col0);
+      const dateStr = normalizeDateSlash(col1);
+      const workCode = String(row[2] || '').trim();
+      const reasonCode = String(row[3] || '').trim();
+
+      if (empNo && dateStr) {
+        map.set(`${empNo}__${dateStr}`, {
+          workCode: workCode,
+          reasonCode: reasonCode
+        });
+      }
     }
   }
 
+  const latestFile = csvFiles[csvFiles.length - 1];
+  const fileNameSummary = csvFiles.length === 1
+    ? latestFile.getName()
+    : `${latestFile.getName()} ほか${csvFiles.length - 1}件`;
+
   return {
-    fileName: latestFile.getName(),
+    fileName: fileNameSummary,
     updatedAt: Utilities.formatDate(latestFile.getLastUpdated(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm'),
     map: map
   };
 }
 
 /**
- * Googleドライブの「残業時間フォルダー」から最新CSVを取得してパースします。
- * 構造（就業週報CSV）：
- *  - ブロック見出し行："","000205 西　勝弘"
- *  - 明細行：2026/11/24,"(火)",0:34,,,8:34
- *  - 合計行：合計,"",1:35,0:00,0:00,145:18
+ * Googleドライブの「残業時間フォルダー」内の全CSVを更新日時の古い順に読み込み、合体してパースします。
+ * 1行1社員の集計一覧形式（社員番号 / 氏名 / 普通残業時間 / 深夜残業時間 / 早出残業時間）に対応します。
  */
 function loadLatestOvertimeCsvData() {
   const folderId = resolveFolderId_(
@@ -902,54 +980,66 @@ function loadLatestOvertimeCsvData() {
     DRIVE_CONFIG.OVERTIME_FOLDER_NAME,
     '残業時間フォルダー'
   );
-  const latestFile = getLatestCsvFileInFolder(folderId, '残業時間フォルダー');
-  const csvText = decodeCsvBlob(latestFile.getBlob());
-  const rows = Utilities.parseCsv(csvText);
+  const csvFiles = getAllCsvFilesInFolder(folderId, '残業時間フォルダー');
   const map = new Map();
 
-  let currentEmpNo = '';
   let periodText = '';
 
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (!row || row.length === 0) continue;
+  for (let f = 0; f < csvFiles.length; f++) {
+    const file = csvFiles[f];
+    const csvText = decodeCsvBlob(file.getBlob());
+    const rows = Utilities.parseCsv(csvText);
 
-    const c0 = String(row[0] || '').trim();
-    const c1 = String(row[1] || '').trim();
+    // ヘッダー行から各列の位置を自動検出（デフォルトは B列=社員番号, D=普通, E=深夜, F=早出）
+    let idxEmpNo = 1;
+    let idxNormal = 3;
+    let idxNight = 4;
+    let idxEarly = 5;
 
-    // 集計対象期間の抽出
-    if (c0 === '集計対象' && c1) {
-      periodText = c1;
-      continue;
-    }
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || row.length === 0) continue;
 
-    // 社員番号＋氏名の見出し行（例："", "000205 西　勝弘"）
-    if (c0 === '' && c1) {
-      const match = c1.match(/^(\d{3,8})\s+/);
-      if (match) {
-        currentEmpNo = padEmpNo(match[1]);
-        if (!map.has(currentEmpNo)) {
-          map.set(currentEmpNo, {
-            overtimeMinutes: 0,
-            overtimeHours: 0,
-            formattedOvertime: '0:00'
-          });
-        }
+      const c0 = String(row[0] || '').trim();
+      const c1 = String(row[1] || '').trim();
+
+      // 集計対象期間の抽出
+      if (c0 === '集計対象' && c1) {
+        periodText = c1;
+        continue;
       }
-      continue;
-    }
 
-    // 合計行の解析（例：合計,"",1:35,0:00,0:00,145:18）
-    if (c0 === '合計' && currentEmpNo) {
-      const normalMin = parseHmToMinutes(row[2]);   // 普通残業時間
-      const nightMin = parseHmToMinutes(row[3]);    // 深夜残業時間
-      const earlyOtMin = parseHmToMinutes(row[4]);  // 早出残業時間
+      // 合計行・メタ情報行はスキップ
+      if (c0.startsWith('合計') || c0 === '集計パターン名' || c0 === '法人名') {
+        continue;
+      }
 
-      // 普通残業＋深夜残業＋早出残業を累計残業（分）として集計
+      // ヘッダー行の検出
+      const empHeaderIdx = row.findIndex(cell => String(cell || '').trim() === '社員番号');
+      if (empHeaderIdx !== -1) {
+        idxEmpNo = empHeaderIdx;
+        const nIdx = row.findIndex(cell => String(cell || '').trim().includes('普通残業'));
+        const niIdx = row.findIndex(cell => String(cell || '').trim().includes('深夜残業'));
+        const eIdx = row.findIndex(cell => String(cell || '').trim().includes('早出残業'));
+        if (nIdx !== -1) idxNormal = nIdx;
+        if (niIdx !== -1) idxNight = niIdx;
+        if (eIdx !== -1) idxEarly = eIdx;
+        continue;
+      }
+
+      // 社員データ行の解析（社員番号列が数字の行のみ対象）
+      const rawEmpNo = String(row[idxEmpNo] || '').trim();
+      if (!/^\d+$/.test(rawEmpNo)) continue;
+
+      const empNo = padEmpNo(rawEmpNo); // 例: "205" → "000205"
+      const normalMin = parseHmToMinutes(row[idxNormal]); // "29:34:00" も "14:52" も対応
+      const nightMin = parseHmToMinutes(row[idxNight]);
+      const earlyOtMin = parseHmToMinutes(row[idxEarly]);
+
       const totalOtMinutes = normalMin + nightMin + earlyOtMin;
       const hoursDecimal = Math.round((totalOtMinutes / 60) * 10) / 10;
 
-      map.set(currentEmpNo, {
+      map.set(empNo, {
         overtimeMinutes: totalOtMinutes,
         overtimeHours: hoursDecimal,
         formattedOvertime: formatMinutesToHm(totalOtMinutes)
@@ -957,25 +1047,28 @@ function loadLatestOvertimeCsvData() {
     }
   }
 
+  const latestFile = csvFiles[csvFiles.length - 1];
+  const fileNameSummary = csvFiles.length === 1
+    ? latestFile.getName()
+    : `${latestFile.getName()} ほか${csvFiles.length - 1}件`;
+
   return {
-    fileName: latestFile.getName(),
+    fileName: fileNameSummary,
     updatedAt: Utilities.formatDate(latestFile.getLastUpdated(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm'),
     period: periodText,
     map: map
   };
 }
 
-/**
- * 指定フォルダー内の最新CSVファイルを取得します。
- */
-function getLatestCsvFileInFolder(folderId, labelName) {
+// 指定フォルダー内の全CSVファイルを「更新日時の古い順」に並べて返します。
+function getAllCsvFilesInFolder(folderId, labelName) {
   if (!folderId) {
     throw new Error(`${labelName}のフォルダーIDが未設定です。`);
   }
 
   const folder = DriveApp.getFolderById(folderId);
   const files = folder.getFiles();
-  let latestFile = null;
+  const csvList = [];
 
   while (files.hasNext()) {
     const file = files.next();
@@ -986,22 +1079,20 @@ function getLatestCsvFileInFolder(folderId, labelName) {
     const isCsv = name.endsWith('.csv') || mime === MimeType.CSV || mime === 'text/csv';
 
     if (!isCsv) continue;
-
-    if (!latestFile || file.getLastUpdated().getTime() > latestFile.getLastUpdated().getTime()) {
-      latestFile = file;
-    }
+    csvList.push(file);
   }
 
-  if (!latestFile) {
+  if (csvList.length === 0) {
     throw new Error(`${labelName}内にCSVファイルが見つかりません。`);
   }
 
-  return latestFile;
+  // 古い順にソート（新しいファイルのデータで上書きするため）
+  csvList.sort((a, b) => a.getLastUpdated().getTime() - b.getLastUpdated().getTime());
+  return csvList;
 }
 
-/**
- * CSVのBlobを文字コード（UTF-8 / Shift_JIS）を自動判別して文字列化します。
- */
+// CSVのBlobを文字コード（UTF-8 / Shift_JIS）を自動判別して文字列化します。
+
 function decodeCsvBlob(blob) {
   const bytes = blob.getBytes();
   // UTF-8 BOMチェック（EF BB BF）
@@ -1138,3 +1229,145 @@ function testLoginBranches() {
   Logger.log('シート一覧: ' + ss.getSheets().map(s => '[' + s.getName() + ']').join(', '));
   Logger.log('getLoginBranches結果: ' + JSON.stringify(getLoginBranches()));
 }
+/**
+ * 「退勤指示ログ」シートから、指定日かつ指定事業所の
+ * 最新ステータス（map）と、直近ログ一覧（logs）を取得します。
+ */
+function loadDailyDirectiveData_(targetDateStr, branchName) {
+  const map = new Map();
+  const logs = [];
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheetName =
+    (typeof SHEET_NAMES !== 'undefined' && (SHEET_NAMES.DIRECTIVE_LOG || SHEET_NAMES.LOG)) ||
+    '退勤指示ログ';
+  const sheet = ss.getSheetByName(sheetName);
+
+  if (!sheet || sheet.getLastRow() <= 1) {
+    return { map: map, logs: logs };
+  }
+
+  const values = sheet.getDataRange().getDisplayValues();
+  const headers = values[0].map(h => String(h || '').trim());
+
+  const idxTargetDate = headers.findIndex(h => h.includes('対象日'));
+  const idxTimestamp = headers.findIndex(h =>
+    h.includes('記録日時') || h.includes('登録日時') || h.includes('操作日時') || h.includes('タイムスタンプ') || h.includes('日時')
+  );
+
+  let idxBranch = headers.findIndex(h => h.includes('事業所'));
+  if (idxBranch === -1) idxBranch = headers.findIndex(h => h.includes('拠点'));
+  if (idxBranch === -1) idxBranch = headers.findIndex(h => h.includes('部署'));
+
+  const idxEmpNo = headers.findIndex(h =>
+    h.includes('社員番号') || h.toLowerCase().includes('社員no')
+  );
+  const idxName = headers.findIndex(h =>
+    h.includes('氏名') || h.includes('社員名') || h.includes('名前')
+  );
+  const idxOt = headers.findIndex(h => h.includes('残業'));
+
+  // 「指示日時」「指示者」「社員区分」を誤検出しないよう優先順位をつけて判定
+  let idxDirective = headers.findIndex(h =>
+    h.includes('指示内容') || h.includes('指示コード') || h.includes('指示ステータス') || h.includes('指示区分')
+  );
+  if (idxDirective === -1) idxDirective = headers.findIndex(h => h.includes('ステータス'));
+  if (idxDirective === -1) {
+    idxDirective = headers.findIndex(h =>
+      h.includes('指示') && !h.includes('日時') && !h.includes('時刻') && !h.includes('者') && !h.includes('ID')
+    );
+  }
+
+  const dateColIdx = idxTargetDate !== -1 ? idxTargetDate : idxTimestamp;
+  if (dateColIdx === -1 || idxEmpNo === -1 || idxDirective === -1) {
+    return { map: map, logs: logs };
+  }
+
+  const labelMap = {
+    early_leave: '早期退勤指示',
+    on_time_leave: '定時退勤指示',
+    completed: '退勤完了',
+    none: '指示解除'
+  };
+
+  const targetBranch = String(branchName || '').trim();
+
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    const rowDate = extractYmdSlash_(row[dateColIdx]);
+    if (rowDate !== targetDateStr) continue;
+
+    const rowBranch = idxBranch !== -1 ? String(row[idxBranch] || '').trim() : targetBranch;
+    if (idxBranch !== -1 && targetBranch && rowBranch !== targetBranch) continue;
+
+    const rawEmpNo = String(row[idxEmpNo] || '').trim();
+    if (!rawEmpNo) continue;
+
+    const empNo = typeof padEmpNo === 'function'
+      ? padEmpNo(rawEmpNo)
+      : (/^\d+$/.test(rawEmpNo) ? rawEmpNo.padStart(6, '0') : rawEmpNo);
+
+    const code = normalizeDirectiveCode_(row[idxDirective]);
+    map.set(empNo, code);
+
+    // 時刻（HH:mm:ss または HH:mm）を抽出
+    let timeStr = '';
+    if (idxTimestamp !== -1) {
+      const m = String(row[idxTimestamp] || '').match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
+      if (m) timeStr = m[1];
+    }
+
+    const otVal = idxOt !== -1
+      ? (parseFloat(String(row[idxOt] || '').replace(/[^\d.\-]/g, '')) || 0)
+      : 0;
+
+    logs.push({
+      time: timeStr,
+      branch: rowBranch,
+      empNo: empNo,
+      name: idxName !== -1 ? String(row[idxName] || '').trim() : '',
+      ot: otVal,
+      actionLabel: labelMap[code] || String(row[idxDirective] || '').trim()
+    });
+  }
+
+  // 新しい操作が上に来るように逆順にする
+  logs.reverse();
+
+  return { map: map, logs: logs };
+}
+
+/**
+ * ログに記録された指示内容を内部コードへ統一します。
+ */
+function normalizeDirectiveCode_(val) {
+  const s = String(val || '').trim();
+  if (s === 'early_leave' || s.includes('早期退勤')) return 'early_leave';
+  if (s === 'on_time_leave' || s.includes('定時退勤')) return 'on_time_leave';
+  if (s === 'completed' || s.includes('退勤済') || s.includes('退勤完了')) return 'completed';
+  return 'none';
+}
+
+/**
+ * 日付・日時文字列から "YYYY/MM/DD" を抽出します。
+ */
+function extractYmdSlash_(val) {
+  const str = String(val || '').trim();
+  const m = str.match(/(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
+  if (!m) return '';
+  const y = m[1];
+  const mo = m[2].padStart(2, '0');
+  const d = m[3].padStart(2, '0');
+  return `${y}/${mo}/${d}`;
+}
+
+/**
+ * ログに記録された指示内容（日本語ラベルまたは内部コード）を内部コードへ統一します。
+ */
+function normalizeDirectiveCode_(val) {
+  const s = String(val || '').trim();
+  if (s === 'early_leave' || s.includes('早期退勤')) return 'early_leave';
+  if (s === 'on_time_leave' || s.includes('定時退勤')) return 'on_time_leave';
+  if (s === 'completed' || s.includes('退勤済')) return 'completed';
+  return 'none';
+}
+

@@ -27,7 +27,6 @@
     body {
       font-family: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
     }
-    /* カスタムスクロールバー */
     ::-webkit-scrollbar {
       width: 8px;
       height: 8px;
@@ -43,9 +42,9 @@
       background: #94a3b8;
     }
   </style>
-</head>  
+</head>
 <body class="bg-slate-50 text-slate-900 min-h-screen antialiased">
-  <!-- ログインゲートオーバーレイ（スプレッドシート側で管理する事業所ID＋パスワード認証） -->
+  <!-- ログインゲートオーバーレイ -->
   <div id="login-gate" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="w-full max-w-md bg-white rounded-3xl border border-slate-200 shadow-2xl p-6 sm:p-8 space-y-6">
       <div class="space-y-1.5">
@@ -158,7 +157,7 @@
   </header>
 
   <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-    <!-- メッセージ通知ボックス（alert代替） -->
+    <!-- メッセージ通知ボックス -->
     <div id="toast-banner" class="hidden rounded-2xl border px-4 py-3 text-sm flex items-center justify-between gap-3 shadow-sm">
       <span id="toast-message" class="font-medium"></span>
       <button type="button" id="toast-close" class="text-xs opacity-70 hover:opacity-100 px-2 py-1 rounded-lg">閉じる</button>
@@ -191,7 +190,7 @@
 
         <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/70 border border-slate-200 rounded-xl px-3 py-2 cursor-pointer select-none">
           <input type="checkbox" id="include-retired-checkbox" class="rounded border-slate-300 text-sky-600 focus:ring-sky-500" />
-          <span>退職者を表示</span>
+          <span>退職・異動を表示</span>
         </label>
       </div>
     </section>
@@ -240,6 +239,7 @@
       <div class="flex items-center gap-2 text-xs text-slate-600">
         <span>並び順：</span>
         <select id="sort-select" class="bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-400 shadow-sm">
+          <option value="duty_ot_desc">担当ごと（残業多い順）</option>
           <option value="ot_desc">累計残業（多い順）</option>
           <option value="ot_asc">累計残業（少ない順）</option>
           <option value="emp_asc">社員No順</option>
@@ -255,7 +255,7 @@
           <thead class="bg-slate-50 text-slate-600 text-xs uppercase tracking-wider">
             <tr>
               <th class="px-4 py-3 text-left font-semibold">社員No / 氏名</th>
-              <th class="px-4 py-3 text-left font-semibold">部門 / 担当 / 区分</th>
+              <th class="px-4 py-3 text-left font-semibold">担当 / 区分</th>
               <th class="px-4 py-3 text-left font-semibold">本日シフト</th>
               <th class="px-4 py-3 text-left font-semibold">状態</th>
               <th class="px-4 py-3 text-right font-semibold">累計残業</th>
@@ -273,7 +273,7 @@
       </div>
     </section>
 
-    <!-- 指示履歴（セッション内＋GAS記録確認） -->
+    <!-- 指示履歴 -->
     <section class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm">
       <div class="flex items-center justify-between mb-3">
         <h3 class="text-sm font-bold text-slate-800">本日の指示ログ（直近操作）</h3>
@@ -291,13 +291,15 @@
     // =========================================================================
     const state = {
       isGasEnv: Boolean(typeof google !== 'undefined' && google.script && google.script.run),
+      authToken: '',
+      loginBranches: [],
       targetDate: formatDateInput(new Date()),
       branches: [],
       selectedBranch: '',
       dutyFilter: 'ALL',
       includeRetired: false,
       searchQuery: '',
-      sortBy: 'ot_desc',
+      sortBy: 'duty_ot_desc',
       codeGroup: 'standard',
       meta: null,
       staff: [],
@@ -305,7 +307,6 @@
       loading: false
     };
 
-    // スタンドアロンプレビュー用フォールバックデータ（GAS環境外でのみ使用）
     const FALLBACK_DATA = {
       branches: ['サンプル事業所A（九冷興産）', 'サンプル事業所B'],
       selectedBranch: 'サンプル事業所A（九冷興産）',
@@ -319,9 +320,7 @@
       },
       staff: [
         { empNo: '003138', name: '石井 真人', department: '業務部', branch: 'サンプル事業所A（九冷興産）', duty: '現場', category: '社員', role: '体系:123', shiftLabel: '定 (8:15)', shiftType: 'regular', status: '稼働中', cumulativeOvertime: 32.4, formattedOvertime: '32:24', directive: 'none' },
-        { empNo: '003191', name: '村川 公一', department: '業務部', branch: 'サンプル事業所A（九冷興産）', duty: '現場', category: '社員', role: '体系:120', shiftLabel: '定 (8:15)', shiftType: 'regular', status: '稼働中', cumulativeOvertime: 18.5, formattedOvertime: '18:30', directive: 'none' },
-        { empNo: '000205', name: '西 勝弘', department: '管理部', branch: 'サンプル事業所A（九冷興産）', duty: '事務', category: '社員', role: '体系:124', shiftLabel: '早番 (6:30)', shiftType: 'early', status: '稼働中', cumulativeOvertime: 4.2, formattedOvertime: '4:12', directive: 'none' },
-        { empNo: '000825', name: '末廣 信之介', department: '業務部', branch: 'サンプル事業所A（九冷興産）', duty: '現場', category: '社員', role: '事由:001', shiftLabel: '公休', shiftType: 'off', status: '公休', cumulativeOvertime: 1.5, formattedOvertime: '1:30', directive: 'none' }
+        { empNo: '003191', name: '村川 公一', department: '業務部', branch: 'サンプル事業所A（九冷興産）', duty: '現場', category: '社員', role: '体系:120', shiftLabel: '定 (8:15)', shiftType: 'regular', status: '稼働中', cumulativeOvertime: 18.5, formattedOvertime: '18:30', directive: 'none' }
       ]
     };
 
@@ -336,6 +335,9 @@
       badge.textContent = state.isGasEnv
         ? 'Google Apps Script 連携モード（スプレッドシート＆ドライブ実データ）'
         : 'スタンドアロンプレビューモード（GAS外のためサンプル表示）';
+
+      document.getElementById('login-branch-select').addEventListener('change', updateLoginRulePreview);
+      document.getElementById('login-form').addEventListener('submit', handleLoginSubmit);
 
       dateInput.addEventListener('change', (e) => {
         state.targetDate = e.target.value || formatDateInput(new Date());
@@ -376,8 +378,127 @@
 
       document.getElementById('toast-close').addEventListener('click', hideToast);
 
-      fetchDashboardData();
+      // 起動時はログイン用の事業所一覧を読み込む
+      loadLoginBranches();
     });
+
+    // =========================================================================
+    // ログイン処理
+    // =========================================================================
+    function loadLoginBranches() {
+      const select = document.getElementById('login-branch-select');
+      select.innerHTML = '<option value="">事業所一覧を読み込み中...</option>';
+      select.disabled = true;
+
+      if (!state.isGasEnv) {
+        state.loginBranches = [
+          { branch: 'サンプル事業所A（九冷興産）', codeGroup: 'kyurei' },
+          { branch: 'サンプル事業所B', codeGroup: 'standard' }
+        ];
+        populateLoginBranchSelect();
+        return;
+      }
+
+      google.script.run
+        .withSuccessHandler((res) => {
+          if (!res || !res.success || !Array.isArray(res.branches) || res.branches.length === 0) {
+            const msg = (res && res.message) || '認証マスタに有効な事業所がありません';
+            select.innerHTML = `<option value="">${escapeHtml(msg)}</option>`;
+            showLoginError(msg);
+            return;
+          }
+          state.loginBranches = res.branches;
+          populateLoginBranchSelect();
+        })
+        .withFailureHandler((err) => {
+          const msg = '事業所一覧の取得に失敗しました: ' + (err && err.message ? err.message : String(err));
+          select.innerHTML = '<option value="">読み込み失敗</option>';
+          showLoginError(msg);
+        })
+        .getLoginBranches();
+    }
+
+    function populateLoginBranchSelect() {
+      const select = document.getElementById('login-branch-select');
+      select.innerHTML =
+        '<option value="">事業所を選択してください</option>' +
+        state.loginBranches
+          .map((item) => `<option value="${escapeHtml(item.branch)}">${escapeHtml(item.branch)}</option>`)
+          .join('');
+      select.disabled = false;
+      updateLoginRulePreview();
+    }
+
+    function updateLoginRulePreview() {
+      const selected = document.getElementById('login-branch-select').value;
+      const preview = document.getElementById('login-rule-preview');
+      const found = state.loginBranches.find((item) => item.branch === selected);
+      if (!found) {
+        preview.textContent = '判定：未選択';
+        return;
+      }
+      preview.textContent = found.codeGroup === 'kyurei' ? '判定：九冷興産ルール' : '判定：その他ルール';
+    }
+
+    function handleLoginSubmit(e) {
+      e.preventDefault();
+      hideLoginError();
+
+      const loginId = document.getElementById('login-branch-select').value;
+      const password = document.getElementById('login-password-input').value;
+      const submitBtn = document.getElementById('login-submit-btn');
+
+      if (!loginId || !password) {
+        showLoginError('ログインID（事業所）とパスワードを入力してください。');
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = '認証中...';
+
+      if (!state.isGasEnv) {
+        state.authToken = 'preview-token';
+        state.selectedBranch = loginId;
+        document.getElementById('login-gate').classList.add('hidden');
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'ログイン';
+        fetchDashboardData();
+        return;
+      }
+
+      google.script.run
+        .withSuccessHandler((res) => {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'ログイン';
+          if (!res || !res.success) {
+            showLoginError((res && res.message) || 'ログインに失敗しました。');
+            return;
+          }
+          state.authToken = res.authToken;
+          state.selectedBranch = res.branch;
+          state.codeGroup = res.codeGroup;
+          document.getElementById('login-gate').classList.add('hidden');
+          fetchDashboardData();
+        })
+        .withFailureHandler((err) => {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'ログイン';
+          showLoginError('認証通信エラー: ' + (err && err.message ? err.message : String(err)));
+        })
+        .verifyBranchLogin({ loginId, password });
+    }
+
+    function showLoginError(msg) {
+      const box = document.getElementById('login-error-box');
+      box.textContent = msg;
+      box.classList.remove('hidden');
+    }
+
+    function hideLoginError() {
+      const box = document.getElementById('login-error-box');
+      box.textContent = '';
+      box.classList.add('hidden');
+    }
 
     // =========================================================================
     // GAS通信＆データ取得
@@ -386,6 +507,7 @@
       setLoading(true);
 
       const params = {
+        authToken: state.authToken,
         branchName: state.selectedBranch,
         targetDate: state.targetDate.replace(/-/g, '/'),
         dutyFilter: state.dutyFilter,
@@ -415,6 +537,11 @@
           .withSuccessHandler((res) => {
             setLoading(false);
             if (!res || !res.success) {
+              if (res && res.requiresLogin) {
+                document.getElementById('login-gate').classList.remove('hidden');
+                showLoginError(res.message || '再度ログインしてください。');
+                return;
+              }
               showToast((res && res.message) || 'データの取得に失敗しました。', 'error');
               return;
             }
@@ -435,7 +562,6 @@
     }
 
     function applyDashboardResponse(res) {
-      // 既存の退勤指示状態を社員No単位で保持
       const prevDirectives = new Map(state.staff.map((s) => [s.empNo, s.directive]));
 
       state.branches = Array.isArray(res.branches) ? res.branches : [];
@@ -462,8 +588,12 @@
 
       const prevDirective = target.directive;
       target.directive = directiveType;
+      if(Array.isArray(res.logs)){
+        state.logs=res.logs;
+      }
       renderKpis();
       renderStaffTable();
+      renderLogs();
 
       const labelMap = {
         early_leave: '早期退勤指示',
@@ -485,6 +615,7 @@
       renderLogs();
 
       const payload = {
+        authToken: state.authToken,
         targetDate: state.targetDate.replace(/-/g, '/'),
         branch: state.selectedBranch,
         empNo: target.empNo,
@@ -564,8 +695,8 @@
     function renderKpis() {
       const list = state.staff;
       const total = list.length;
-      const fieldCount = list.filter((s) => s.duty === '現場').length;
-      const officeCount = list.filter((s) => s.duty === '事務').length;
+      const fieldCount = list.filter((s) => s.duty !== '業務').length;
+      const officeCount = list.filter((s) => s.duty === '業務').length;
       const offCount = list.filter((s) => s.shiftType === 'off').length;
       const workingCount = total - offCount;
       const alertCount = list.filter((s) => Number(s.cumulativeOvertime) >= 30).length;
@@ -585,7 +716,7 @@
       document.getElementById('kpi-avg-ot').textContent = `平均累計残業 ${avgOt}h`;
     }
 
-    function renderStaffTable() {
+function renderStaffTable() {
       const tbody = document.getElementById('staff-tbody');
       const q = state.searchQuery;
 
@@ -596,6 +727,11 @@
       });
 
       filtered.sort((a, b) => {
+        if (state.sortBy === 'duty_ot_desc') {
+          const dutyCmp = String(a.duty || '未設定').localeCompare(String(b.duty || '未設定'), 'ja');
+          if (dutyCmp !== 0) return dutyCmp;
+          return Number(b.cumulativeOvertime) - Number(a.cumulativeOvertime);
+        }
         if (state.sortBy === 'ot_asc') return Number(a.cumulativeOvertime) - Number(b.cumulativeOvertime);
         if (state.sortBy === 'emp_asc') return String(a.empNo).localeCompare(String(b.empNo));
         if (state.sortBy === 'name_asc') return String(a.name).localeCompare(String(b.name), 'ja');
@@ -607,7 +743,33 @@
         return;
       }
 
-      tbody.innerHTML = filtered.map((s) => {
+      // 担当ごとの人数カウント（見出し表示用）
+      const dutyCounts = {};
+      filtered.forEach((s) => {
+        const key = s.duty || '未設定';
+        dutyCounts[key] = (dutyCounts[key] || 0) + 1;
+      });
+
+      const isGrouped = state.sortBy === 'duty_ot_desc';
+      let lastDuty = null;
+      const rowsHtml = [];
+
+      filtered.forEach((s) => {
+        const currentDuty = s.duty || '未設定';
+
+        // 担当ごと表示のとき、担当が切り替わったら見出し行を挿入
+        if (isGrouped && currentDuty !== lastDuty) {
+          lastDuty = currentDuty;
+          rowsHtml.push(`
+            <tr class="bg-slate-100/90 border-t border-slate-200">
+              <td colspan="6" class="px-4 py-2 text-xs font-bold text-slate-700">
+                <span>${escapeHtml(currentDuty)}</span>
+                <span class="ml-2 text-slate-500 font-medium">${dutyCounts[currentDuty]}名</span>
+              </td>
+            </tr>
+          `);
+        }
+
         const ot = Number(s.cumulativeOvertime || 0);
         const otClass = ot >= 30
           ? 'text-rose-600 font-bold bg-rose-50 border border-rose-200'
@@ -618,17 +780,16 @@
         const shiftBadge = renderShiftBadge(s.shiftType, s.shiftLabel);
         const directiveBadge = renderDirectiveBadge(s.directive);
 
-        return `
+        rowsHtml.push(`
           <tr class="hover:bg-slate-50/80 transition">
             <td class="px-4 py-3.5 whitespace-nowrap">
               <div class="font-semibold text-slate-900">${escapeHtml(s.name)}</div>
               <div class="text-xs text-slate-500 font-mono">${escapeHtml(s.empNo)}</div>
             </td>
             <td class="px-4 py-3.5 whitespace-nowrap">
-              <div class="text-slate-800">${escapeHtml(s.department || '-')}</div>
-              <div class="flex items-center gap-1.5 mt-0.5">
-                <span class="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-700">${escapeHtml(s.duty || '-')}</span>
-                <span class="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-500">${escapeHtml(s.category || '社員')}</span>
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium">${escapeHtml(s.duty || '-')}</span>
+                <span class="text-xs px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-500">${escapeHtml(s.category || '社員')}</span>
               </div>
             </td>
             <td class="px-4 py-3.5 whitespace-nowrap">
@@ -659,20 +820,23 @@
               </div>
             </td>
           </tr>
-        `;
-      }).join('');
+        `);
+      });
+
+      tbody.innerHTML = rowsHtml.join('');
     }
 
     function renderLogs() {
+      const filteredLogs = state.logs.filter((log) => log.branch === state.selectedBranch);
       const container = document.getElementById('directive-log-list');
-      document.getElementById('log-count').textContent = `${state.logs.length}件`;
+      document.getElementById('log-count').textContent = `${filteredLogs.length}件`;
 
-      if (state.logs.length === 0) {
+      if (filteredLogs.length === 0) {
         container.innerHTML = '<p class="text-slate-400">まだ退勤指示は記録されていません。</p>';
         return;
       }
 
-      container.innerHTML = state.logs.slice(0, 10).map((log) => `
+      container.innerHTML = filteredLogs.slice(0, 10).map((log) => `
         <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-mono text-slate-500">${escapeHtml(log.time)}</span>
