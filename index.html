@@ -268,7 +268,7 @@
           </thead>
           <tbody id="staff-tbody" class="divide-y divide-slate-100 bg-white">
             <tr>
-              <td colspan="6" class="px-4 py-10 text-center text-slate-400">
+              <td colspan="7" class="px-4 py-10 text-center text-slate-400">
                 データを読み込んでいます...
               </td>
             </tr>
@@ -481,6 +481,7 @@
           state.authToken = res.authToken;
           state.selectedBranch = res.branch;
           state.codeGroup = res.codeGroup;
+          hideToast();
           document.getElementById('login-gate').classList.add('hidden');
           fetchDashboardData();
         })
@@ -542,6 +543,7 @@
             setLoading(false);
             if (!res || !res.success) {
               if (res && res.requiresLogin) {
+                state.authToken = '';
                 document.getElementById('login-gate').classList.remove('hidden');
                 showLoginError(res.message || '再度ログインしてください。');
                 return;
@@ -666,7 +668,7 @@
     }
 
 function handleLogout() {
-  if (!confirm('ログアウトしますか？')) return;
+      if (!confirm('ログアウトしますか？')) return;
       const token = state.authToken;
 
       // 1. サーバー側の認証トークン（キャッシュ）を無効化
@@ -680,14 +682,26 @@ function handleLogout() {
         }
       }
 
-      // 2. 画面上の状態と表示データをクリア（共有PCでの情報残り対策）
+      // 2. メモリ上の状態と表示データを初期化
       state.authToken = '';
       state.branches = [];
       state.selectedBranch = '';
       state.meta = null;
       state.staff = [];
       state.logs = [];
+      state.dutyFilter = 'ALL';
+      state.includeRetired = false;
       state.searchQuery = '';
+      state.sortBy = 'duty_ot_desc';
+      state.targetDate = formatDateInput(new Date());
+
+      // 3. 画面の絞り込み・検索・並び順・通知バーを初期化
+      document.getElementById('target-date-input').value = state.targetDate;
+      document.getElementById('include-retired-checkbox').checked = false;
+      document.getElementById('search-input').value = '';
+      document.getElementById('sort-select').value = 'duty_ot_desc';
+      updateDutyButtons();
+      hideToast();
 
       renderBranchSelect();
       renderBranchMeta();
@@ -695,12 +709,12 @@ function handleLogout() {
       renderStaffTable();
       renderLogs();
 
-      // 3. ログイン画面を表示
+      // 4. ログイン画面の入力欄・エラー表示を初期化して遷移
+      document.getElementById('login-branch-select').value = '';
+      document.getElementById('login-password-input').value = '';
+      hideLoginError();
+      updateLoginRulePreview();
       document.getElementById('login-gate').classList.remove('hidden');
-
-      if (typeof showToast === 'function') {
-        showToast('ログアウトしました。', 'info');
-      }
     }
 
 

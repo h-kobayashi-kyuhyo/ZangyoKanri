@@ -887,44 +887,6 @@ function resolveCodeGroup(branchName, departmentName) {
 }
 
 /**
- * 勤務体系コード・事由1コードとコードマスタから、本日のシフト区分を判定します。
- * 事由1（公休・休暇など）が入力されている場合は事由1を優先します。
- */
-function interpretShift(codeGroup, workCode, reasonCode, codeMaster) {
-  const groupRules = codeMaster[codeGroup] || codeMaster.standard;
-
-  if (reasonCode) {
-    const reasonRule = groupRules.reason.get(reasonCode) || codeMaster.standard.reason.get(reasonCode);
-    if (reasonRule) {
-      return reasonRule;
-    }
-    return {
-      label: `事由:${reasonCode}`,
-      shiftType: 'off',
-      isWorking: false
-    };
-  }
-
-  if (workCode) {
-    const workRule = groupRules.work.get(workCode) || codeMaster.standard.work.get(workCode);
-    if (workRule) {
-      return workRule;
-    }
-    return {
-      label: `勤務体系:${workCode}`,
-      shiftType: 'regular',
-      isWorking: true
-    };
-  }
-
-  return {
-    label: 'シフト未登録',
-    shiftType: 'off',
-    isWorking: false
-  };
-}
-
-/**
 * Googleドライブの「シフトフォルダー」内の全CSVを更新日時の古い順に読み込み、合体してパースします。
  * 同じ社員・日付のデータがある場合は、より新しいCSVの内容で上書きされます。
  */
@@ -1368,17 +1330,6 @@ function extractYmdSlash_(val) {
   const mo = m[2].padStart(2, '0');
   const d = m[3].padStart(2, '0');
   return `${y}/${mo}/${d}`;
-}
-
-/**
- * ログに記録された指示内容（日本語ラベルまたは内部コード）を内部コードへ統一します。
- */
-function normalizeDirectiveCode_(val) {
-  const s = String(val || '').trim();
-  if (s === 'early_leave' || s.includes('早期退勤')) return 'early_leave';
-  if (s === 'on_time_leave' || s.includes('定時退勤')) return 'on_time_leave';
-  if (s === 'completed' || s.includes('退勤済')) return 'completed';
-  return 'none';
 }
 
 /**
