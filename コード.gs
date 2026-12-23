@@ -589,6 +589,7 @@ function getDashboardData(params) {
     const targetDateStr = normalizeDateSlash(
       options.targetDate || Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy/MM/dd')
     );
+    const nextDateStr = addDaysYmdSlash_(targetDateStr, 1);
 
     // 1. 社員マスタとコードマスタをスプレッドシートから取得
     const employees = loadEmployeeMaster(includeRetired);
@@ -627,6 +628,12 @@ function getDashboardData(params) {
       };
 
       const interpretedShift = interpretShift(codeGroup, dayShiftRaw.workCode, dayShiftRaw.reasonCode, codeMaster);
+
+      const nextShiftRaw = (nextDateStr && shiftData.map.get(`${emp.empNo}__${nextDateStr}`)) || {
+        workCode: '',
+        reasonCode: ''
+      };
+      const interpretedNextShift = interpretShift(codeGroup, nextShiftRaw.workCode, nextShiftRaw.reasonCode, codeMaster);
       const overtimeInfo = overtimeData.map.get(emp.empNo) || {
         overtimeMinutes: 0,
         overtimeHours: 0,
@@ -656,6 +663,9 @@ function getDashboardData(params) {
         role: buildCodeBadgeText(dayShiftRaw.workCode, dayShiftRaw.reasonCode),
         shiftLabel: interpretedShift.label,
         shiftType: interpretedShift.shiftType,
+        nextRole: buildCodeBadgeText(nextShiftRaw.workCode, nextShiftRaw.reasonCode),
+        nextShiftLabel: interpretedNextShift.label,
+        nextShiftType: interpretedNextShift.shiftType,
         status: status,
         cumulativeOvertime: overtimeInfo.overtimeHours,
         formattedOvertime: overtimeInfo.formattedOvertime,
@@ -1371,3 +1381,31 @@ function normalizeDirectiveCode_(val) {
   return 'none';
 }
 
+/**
+ * "YYYY/MM/DD" 形式の日付に指定日数を加算して返します。
+ */
+function addDaysYmdSlash_(ymdSlash, days) {
+  const m = String(ymdSlash || '').trim().match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (!m) return '';
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + Number(days)));
+  const y = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}/${mo}/${d}`;
+}
+
+/**
+ * ログアウト時にサーバー側の認証トークンを無効化します。
+ */
+function logout(authToken) {
+  try {
+    const token = String(authToken || '').trim();
+    if (!token) return { success: true };
+
+    CacheService.getScriptCache().remove(AUTH_CONFIG.CACHE_PREFIX + token);
+    return { success: true };
+  } catch (error) {
+    Logger.log('logout error: ' + error.stack);
+    return { success: false, message: error.message };
+  }
+}
